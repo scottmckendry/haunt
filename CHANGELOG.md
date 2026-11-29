@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.5](https://github.com/scottmckendry/haunt/compare/haunt-v0.4.4...haunt-v0.4.5) (2026-11-29)
+
+
+### Bug Fixes
+
+* **pty:** reap only the pane's own session on shutdown ([c4576be](https://github.com/scottmckendry/haunt/commit/c4576bee2918f0c733d1826c296684ade91bafd4))
+* skipped OSC 5522 write ([74c1112](https://github.com/scottmckendry/haunt/commit/74c1112dcdc98526505481180fa6524040d7cdd4))
+
 ## [0.4.4](https://github.com/scottmckendry/haunt/compare/haunt-v0.4.3...haunt-v0.4.4) (2026-11-25)
 
 
