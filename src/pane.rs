@@ -246,7 +246,7 @@ impl Pane {
             let effects = Arc::clone(&effects);
             term.on_clipboard_write(move |_term, write| {
                 forward_clipboard(&effects, &write);
-                let _ = write.reply(Ok(()));
+                write.reply(Ok(())).finish();
             })?;
         }
         {
@@ -1153,6 +1153,41 @@ mod tests {
         // An empty payload clears the destination.
         pane.feed(b"\x1b]52;p;\x07").unwrap();
         assert_eq!(pane.take_effects(), b"\x1b]52;p;\x07");
+
+        pane.shutdown();
+    }
+
+    #[test]
+    fn clipboard_writes_reply_to_the_program() {
+        let (mut pane, _reader) = Pane::spawn(
+            9,
+            &["/bin/sh".to_string()],
+            None,
+            PaneDims {
+                cols: 20,
+                rows: 5,
+                cell_w: 8,
+                cell_h: 16,
+            },
+            None,
+        )
+        .unwrap();
+
+        // Drive the terminal directly so the acknowledgement stays queued
+        // instead of being flushed to the child's stdin by `feed`.
+        pane.term.vt_write(
+            concat!(
+                "\x1b]5522;type=write:id=c1\x1b\\",
+                "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGVsbG8=\x1b\\",
+                "\x1b]5522;type=wdata\x1b\\",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(pane.take_effects(), b"\x1b]52;c;SGVsbG8=\x07");
+        assert_eq!(
+            std::mem::take(&mut *pane.responses.lock().unwrap()),
+            b"\x1b]5522;type=write:status=DONE:id=c1\x1b\\"
+        );
 
         pane.shutdown();
     }
