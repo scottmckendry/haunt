@@ -179,9 +179,7 @@ impl Graphics {
             }
         }
 
-        let Some(storage) = term.kitty_graphics()? else {
-            return Ok(false);
-        };
+        let storage = term.kitty_graphics()?;
         // A zero generation means the storage has never been mutated, so
         // there is nothing to forward yet.
         if storage.generation()? == 0 {
@@ -226,8 +224,8 @@ impl Graphics {
                 continue;
             }
 
-            let info = placements.placement_render_info(&image, term)?;
-            if !info.viewport_visible {
+            let info = placements.render_info(&image, term)?;
+            if info.viewport.is_none() {
                 continue;
             }
 
@@ -336,42 +334,45 @@ fn placement_geometry(
     outer_id: u32,
     placement_id: u32,
 ) -> Result<Option<(PlacementSig, Vec<u8>)>> {
-    let cols = info.grid_cols.max(1) as i32;
-    let rows = info.grid_rows.max(1) as i32;
+    let Some(viewport) = info.viewport else {
+        return Ok(None);
+    };
+    let cols = info.grid_size.cols.max(1) as i32;
+    let rows = info.grid_size.rows.max(1) as i32;
 
-    let left = info.viewport_col.max(0);
-    let top = info.viewport_row.max(0);
-    let right = (info.viewport_col + cols).min(area.w as i32);
-    let bottom = (info.viewport_row + rows).min(area.h as i32);
+    let left = viewport.col.max(0);
+    let top = viewport.row.max(0);
+    let right = (viewport.col + cols).min(area.w as i32);
+    let bottom = (viewport.row + rows).min(area.h as i32);
     if right <= left || bottom <= top {
         return Ok(None);
     }
 
-    let crop_left = (left - info.viewport_col) as u32;
-    let crop_top = (top - info.viewport_row) as u32;
-    let crop_right = (info.viewport_col + cols - right) as u32;
-    let crop_bottom = (info.viewport_row + rows - bottom) as u32;
+    let crop_left = (left - viewport.col) as u32;
+    let crop_top = (top - viewport.row) as u32;
+    let crop_right = (viewport.col + cols - right) as u32;
+    let crop_bottom = (viewport.row + rows - bottom) as u32;
     let clipped = crop_left > 0 || crop_top > 0 || crop_right > 0 || crop_bottom > 0;
     let visible_cols = (right - left) as u32;
     let visible_rows = (bottom - top) as u32;
 
     let (source_x, source_y, source_width, source_height) = if clipped {
-        let sw = u64::from(info.source_width);
-        let sh = u64::from(info.source_height);
+        let sw = u64::from(info.source_rect.width);
+        let sh = u64::from(info.source_rect.height);
         let cols = u64::from(cols as u32);
         let rows = u64::from(rows as u32);
         (
-            info.source_x + (sw * u64::from(crop_left) / cols) as u32,
-            info.source_y + (sh * u64::from(crop_top) / rows) as u32,
+            info.source_rect.x + (sw * u64::from(crop_left) / cols) as u32,
+            info.source_rect.y + (sh * u64::from(crop_top) / rows) as u32,
             (sw * u64::from(visible_cols) / cols).max(1) as u32,
             (sh * u64::from(visible_rows) / rows).max(1) as u32,
         )
     } else {
         (
-            info.source_x,
-            info.source_y,
-            info.source_width,
-            info.source_height,
+            info.source_rect.x,
+            info.source_rect.y,
+            info.source_rect.width,
+            info.source_rect.height,
         )
     };
 
@@ -556,7 +557,8 @@ mod tests {
     fn terminal() -> Terminal<'static, 'static> {
         let mut term = Terminal::new(20, 10).unwrap();
         term.resize(20, 10, 8, 16).unwrap();
-        term.set_kitty_image_storage_limit(1024 * 1024).unwrap();
+        term.set_kitty_image_storage_limit(Some(1024 * 1024))
+            .unwrap();
         term
     }
 
@@ -702,7 +704,8 @@ mod tests {
     fn clipping_crops_a_placement_at_the_pane_edge() {
         let mut term = Terminal::new(20, 10).unwrap();
         term.resize(20, 10, 1, 1).unwrap();
-        term.set_kitty_image_storage_limit(1024 * 1024).unwrap();
+        term.set_kitty_image_storage_limit(Some(1024 * 1024))
+            .unwrap();
 
         // A 2x2 red image placed at the right edge; one column spills past
         // the pane's 20-column area.
@@ -767,7 +770,7 @@ mod tests {
     type PlacementParams = (u32, u32, u32, u32, u32, u32, u32, u32);
 
     fn placement_params(term: &Terminal<'_, '_>, image_id: u32) -> PlacementParams {
-        let storage = term.kitty_graphics().unwrap().unwrap();
+        let storage = term.kitty_graphics().unwrap();
         let mut it = PlacementIterator::new().unwrap();
         let mut ps = it.update(&storage).unwrap();
         while ps.next().is_some() {
@@ -829,13 +832,10 @@ mod tests {
             assert!(status.success());
             return;
         }
-        // SAFETY: this subprocess runs only this test, before creating terminals.
-        unsafe {
-            libghostty_vt::kitty::graphics::set_png_decoder(Some(Box::new(
-                libghostty_vt::kitty::graphics::RustPngDecoder::new(),
-            )))
-        }
-        .unwrap();
+        // This subprocess runs only this test, before creating terminals.
+        libghostty_vt::sys::PNG_DECODER
+            .install_with(|| Box::leak(Box::new(libghostty_vt::sys::RustPngDecoder::new())))
+            .unwrap();
         let mut term = terminal();
         // 1x1 PNG from the libghostty-vt documentation.
         term.vt_write(
@@ -844,7 +844,7 @@ mod tests {
               DUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\
               \x1b\\",
         );
-        let storage = term.kitty_graphics().unwrap().unwrap();
+        let storage = term.kitty_graphics().unwrap();
         let image = storage.image(9).expect("PNG should be decoded");
         assert_eq!(image.format().unwrap(), ImageFormat::Rgba);
         assert_eq!((image.width().unwrap(), image.height().unwrap()), (1, 1));
@@ -854,7 +854,7 @@ mod tests {
     fn rgb_and_gray_convert_to_rgba() {
         let mut term = terminal();
         term.vt_write(b"\x1b_Ga=t,f=24,s=1,v=2,i=1;/wAA/wAA\x1b\\");
-        let storage = term.kitty_graphics().unwrap().unwrap();
+        let storage = term.kitty_graphics().unwrap();
         let image = storage.image(1).unwrap();
         assert_eq!(rgba(&image).unwrap(), [255, 0, 0, 255, 255, 0, 0, 255]);
     }

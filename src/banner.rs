@@ -298,7 +298,8 @@ mod tests {
     fn pane(prompt: &str, cols: u16, rows: u16) -> Terminal<'static, 'static> {
         let mut term: Terminal<'static, 'static> = Terminal::new(cols, rows).unwrap();
         term.resize(cols, rows, 8, 16).unwrap();
-        term.set_kitty_image_storage_limit(4 * 1024 * 1024).unwrap();
+        term.set_kitty_image_storage_limit(Some(4 * 1024 * 1024))
+            .unwrap();
         term.vt_write(prompt.as_bytes());
         term
     }
@@ -573,13 +574,10 @@ mod tests {
             assert!(status.success());
             return;
         }
-        // SAFETY: this subprocess runs only this test, before creating terminals.
-        unsafe {
-            libghostty_vt::kitty::graphics::set_png_decoder(Some(Box::new(
-                libghostty_vt::kitty::graphics::RustPngDecoder::new(),
-            )))
-        }
-        .unwrap();
+        // This subprocess runs only this test, before creating terminals.
+        libghostty_vt::sys::PNG_DECODER
+            .install_with(|| Box::leak(Box::new(libghostty_vt::sys::RustPngDecoder::new())))
+            .unwrap();
         forward_and_refresh();
     }
 

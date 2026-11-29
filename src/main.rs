@@ -51,12 +51,9 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<i32> {
-    // SAFETY: this runs once, before any threads or libghostty calls.
-    unsafe {
-        libghostty_vt::kitty::graphics::set_png_decoder(Some(Box::new(
-            libghostty_vt::kitty::graphics::RustPngDecoder::new(),
-        )))?
-    };
+    // Install the PNG decoder once, before any threads or libghostty calls.
+    libghostty_vt::sys::PNG_DECODER
+        .install_with(|| Box::leak(Box::new(libghostty_vt::sys::RustPngDecoder::new())))?;
     let (cfg, config_error) = startup_config(config::Config::load());
     let size = app::query_size()?;
     let theme = theme::Theme::load();

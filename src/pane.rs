@@ -24,7 +24,7 @@ use libghostty_vt::{
     render::{CellIterator, RowIterator},
     report::{ColorScheme, SizeReportSize},
     screen::Screen,
-    selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
+    selection::Selection,
     terminal::ScrollViewport,
 };
 use portable_pty::{MasterPty, PtySize};
@@ -227,7 +227,7 @@ impl Pane {
         // Snacks and similar clients transmit images by local file path
         // (`t=f`) rather than embedding the payload, so allow every medium
         // the library supports in addition to direct data.
-        term.set_kitty_image_storage_limit(KITTY_IMAGE_STORAGE_LIMIT)?
+        term.set_kitty_image_storage_limit(Some(KITTY_IMAGE_STORAGE_LIMIT))?
             .set_kitty_image_from_file_allowed(true)?
             .set_kitty_image_temp_file_dir(Some(&env::temp_dir()))?
             .set_kitty_image_from_shared_mem_allowed(true)?;
@@ -246,7 +246,7 @@ impl Pane {
             let effects = Arc::clone(&effects);
             term.on_clipboard_write(move |_term, write| {
                 forward_clipboard(&effects, &write);
-                write.reply(Ok(()), false);
+                let _ = write.reply(Ok(()));
             })?;
         }
         {
@@ -634,7 +634,7 @@ impl Pane {
         if before.total <= before.len {
             return Ok(());
         }
-        self.term.scroll_viewport(ScrollViewport::Delta(delta));
+        self.term.scroll_viewport(ScrollViewport::Delta(delta))?;
         if self.term.scrollbar()?.offset != before.offset {
             self.dirty = true;
         }
@@ -646,7 +646,9 @@ impl Pane {
         let Ok(before) = self.term.scrollbar() else {
             return;
         };
-        self.term.scroll_viewport(ScrollViewport::Bottom);
+        if self.term.scroll_viewport(ScrollViewport::Bottom).is_err() {
+            return;
+        }
         if self
             .term
             .scrollbar()
@@ -703,10 +705,14 @@ impl Pane {
         }
 
         self.sync_selection()?;
-        let Some(mut formatter) = Formatter::new_selection(&self.term)? else {
+        let Some(selection) = self.term.selection()? else {
             return Ok(None);
         };
-        formatter.set_unwrap(true)?.set_trim(true)?;
+        let mut formatter = Formatter::new(&self.term)?;
+        formatter
+            .set_selection(Some(selection))?
+            .set_unwrap(true)?
+            .set_trim(true)?;
         let bytes = formatter.format_alloc(None)?.to_vec();
         Ok((!bytes.is_empty()).then_some(bytes))
     }
@@ -745,7 +751,7 @@ impl Pane {
         };
 
         let before = self.term.scrollbar()?.offset;
-        self.term.scroll_viewport(ScrollViewport::Delta(delta));
+        self.term.scroll_viewport(ScrollViewport::Delta(delta))?;
         if self.term.scrollbar()?.offset == before {
             return Ok(false);
         }
@@ -765,7 +771,7 @@ impl Pane {
             return Ok(());
         };
         let selection = self.build_selection(selection)?;
-        self.term.set_selection(selection.as_ref())?;
+        self.term.set_selection(selection)?;
         Ok(())
     }
 
@@ -781,27 +787,24 @@ impl Pane {
             // Like Ghostty, a press alone selects nothing; the selection
             // starts once the drag leaves the pressed cell.
             SelectKind::Cell if !state.dragging => return Ok(None),
-            SelectKind::Cell => Selection::new(anchor, focus, false),
+            SelectKind::Cell => Selection::new(&self.term, anchor, focus, false),
             SelectKind::Word => {
-                let start = self
-                    .term
-                    .select_word_between(SelectWordBetweenOptions::new(
-                        anchor.clone(),
-                        focus.clone(),
-                    ))?;
-                let end = self
-                    .term
-                    .select_word_between(SelectWordBetweenOptions::new(focus, anchor))?;
+                let start = self.term.select_word_between(anchor, focus).finish()?;
+                let end = self.term.select_word_between(focus, anchor).finish()?;
                 match (start, end) {
-                    (Some(start), Some(end)) => Selection::new(start.start(), end.end(), false),
+                    (Some(start), Some(end)) => {
+                        Selection::new(&self.term, start.start(), end.end(), false)
+                    }
                     _ => return Ok(None),
                 }
             }
             SelectKind::Line => {
-                let start = self.term.select_line(SelectLineOptions::new(anchor))?;
-                let end = self.term.select_line(SelectLineOptions::new(focus))?;
+                let start = self.term.select_line(anchor).finish()?;
+                let end = self.term.select_line(focus).finish()?;
                 match (start, end) {
-                    (Some(start), Some(end)) => Selection::new(start.start(), end.end(), false),
+                    (Some(start), Some(end)) => {
+                        Selection::new(&self.term, start.start(), end.end(), false)
+                    }
                     _ => return Ok(None),
                 }
             }
@@ -999,15 +1002,12 @@ mod tests {
         )
         .unwrap();
         let term = pane.term();
-        assert_eq!(term.is_kitty_image_from_file_allowed().unwrap(), Some(true));
+        assert!(term.is_kitty_image_from_file_allowed().unwrap());
         assert_eq!(
             term.kitty_image_temp_file_dir().unwrap(),
             Some(env::temp_dir().as_path())
         );
-        assert_eq!(
-            term.is_kitty_image_from_shared_mem_allowed().unwrap(),
-            Some(true)
-        );
+        assert!(term.is_kitty_image_from_shared_mem_allowed().unwrap());
     }
 
     #[derive(Clone, Default)]

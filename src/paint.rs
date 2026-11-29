@@ -13,9 +13,10 @@ use libghostty_vt::{
     Error, Terminal,
     color::Rgb,
     point::{Coordinate, Point},
-    render::{CellIterator, CursorVisualStyle, RowId, RowIterator, Snapshot},
+    render::{CellIterator, RowId, RowIterator, Snapshot},
     screen::{CellWide, cell},
     style::{Style, StyleColor, Underline},
+    terminal::CursorStyle,
     unicode,
 };
 
@@ -23,7 +24,7 @@ use crate::graphics::Graphics;
 
 /// Kitty's Unicode placeholder base character. The image ID is carried in the
 /// cell's foreground colour; row/column/ID-high values are combining diacritics.
-const PLACEHOLDER: u32 = 0x10EEEE;
+const PLACEHOLDER: char = '\u{10EEEE}';
 
 /// A pane's destination rectangle in outer-terminal cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,21 +461,21 @@ pub fn draw_cursor(snapshot: &Snapshot<'_, '_>, out: &mut Vec<u8>, area: Area) -
         );
         let blinking = snapshot.cursor_blinking()?;
         let shape = match snapshot.cursor_visual_style()? {
-            CursorVisualStyle::Block | CursorVisualStyle::BlockHollow => {
+            CursorStyle::Block | CursorStyle::BlockHollow => {
                 if blinking {
                     1
                 } else {
                     2
                 }
             }
-            CursorVisualStyle::Underline => {
+            CursorStyle::Underline => {
                 if blinking {
                     3
                 } else {
                     4
                 }
             }
-            CursorVisualStyle::Bar => {
+            CursorStyle::Bar => {
                 if blinking {
                     5
                 } else {
@@ -726,8 +727,8 @@ mod tests {
         let end = term
             .grid_ref(Point::Viewport(Coordinate { x: end, y: 0 }))
             .unwrap();
-        let selection = Selection::new(start, end, false);
-        term.set_selection(Some(&selection)).unwrap();
+        let selection = Selection::new(term, start, end, false);
+        term.set_selection(Some(selection)).unwrap();
     }
 
     #[test]
@@ -1041,7 +1042,8 @@ mod tests {
     fn placeholder_cells_use_forwarded_image_id_and_drop_high_diacritic() {
         let mut term: Terminal<'static, 'static> = Terminal::new(10, 3).unwrap();
         term.resize(10, 3, 8, 16).unwrap();
-        term.set_kitty_image_storage_limit(1024 * 1024).unwrap();
+        term.set_kitty_image_storage_limit(Some(1024 * 1024))
+            .unwrap();
         term.vt_write(
             b"\x1b_Ga=t,f=24,s=1,v=1,i=7;/wAA\x1b\\\
               \x1b_Ga=p,U=1,i=7,p=3,c=1,r=1\x1b\\",

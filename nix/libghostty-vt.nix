@@ -14,14 +14,14 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "libghostty-vt";
-  version = "1.0.1+108cacb-nix";
+  version = "1.0.2+573c4a2-nix";
 
   # Must match GHOSTTY_COMMIT in libghostty-vt-sys's build.rs.
   src = fetchFromGitHub {
     owner = "ghostty-org";
     repo = "ghostty";
-    rev = "108cacb17ed8990840cd14abfce43d8ed8503ca1";
-    hash = "sha256-3XBFm8yq25P9eCdjLWwVwZ0tedWCN39U1FbjYD8C+w4=";
+    rev = "573c4a21e02311ae87844af26b6a7a179f82858e";
+    hash = "sha256-/l6pAeGSLe2+ttGl/GvJJzXdHP8rg6wPhuKeyQ42QAo=";
   };
 
   deps = callPackage ./zig-packages.nix { inherit zig_0_17; };

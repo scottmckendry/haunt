@@ -30,7 +30,7 @@
             src = ./.;
             cargoLock = {
               lockFile = ./Cargo.lock;
-              outputHashes."libghostty-vt-0.2.1" = "sha256-e5YkGJxvKF6kNaFlRC9M1VCftcKrk3YgnirkW/EXlCQ=";
+              outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
             };
 
             nativeBuildInputs = [ pkgs.pkg-config ];
