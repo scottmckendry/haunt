@@ -113,18 +113,49 @@ fn terminate(child: &mut dyn Child, sid: Option<libc::pid_t>) {
     // session id. Interactive shells put each job in its own process group,
     // so signalling only `-pid` would leave those jobs running. Signal every
     // process still in the session instead.
+    let mut survivors = Vec::new();
     if let Some(sid) = sid {
         signal_session(sid, libc::SIGHUP);
         // Give shells and well-behaved jobs a moment to exit cleanly before
         // killing anything that ignored the hangup. Reap only after the final
-        // signal so the session id cannot be reused.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        signal_session(sid, libc::SIGKILL);
+        // signal so the session id cannot be reused. An empty session needs no
+        // grace period at all.
+        let resigned = session_pids(sid);
+        if !resigned.is_empty() {
+            std::thread::sleep(Duration::from_millis(100));
+            signal_session(sid, libc::SIGKILL);
+        }
+        // Everything still in the session, the direct child included: a session
+        // id stays valid while any member is alive, so this list cannot go
+        // stale under us.
+        survivors = session_pids(sid);
     } else {
         let _ = child.kill();
     }
-    let _ = child.wait();
-    settle_descendants();
+    wait_bounded(child, SESSION_DEADLINE);
+    settle_descendants(&survivors);
+}
+
+/// How long a session is given to leave the process table before shutdown stops
+/// waiting on it.
+const SESSION_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Wait on one specific child, giving up at `deadline`.
+///
+/// `Child::wait` blocks indefinitely, so a process stuck in the kernel parks
+/// the reaper thread and with it every later shutdown. Poll instead.
+fn wait_bounded(child: &mut dyn Child, deadline: Duration) {
+    let until = Instant::now() + deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {}
+        }
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Wait for killed descendants to be reaped.
@@ -133,15 +164,27 @@ fn terminate(child: &mut dyn Child, sid: Option<libc::pid_t>) {
 /// few milliseconds and are reparented to haunt (see [`ensure_subreaper`]),
 /// so they are zombies until reaped here. A pane's shutdown is only truly
 /// complete once nothing it started is still on the process table.
-fn settle_descendants() {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        // -1 with WNOHANG: >0 reaped one, 0 means children still dying, and
-        // -1 (ECHILD) means every descendant has been reaped.
-        match unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } {
-            -1 => break,
-            0 => std::thread::sleep(Duration::from_millis(10)),
-            _ => {}
+///
+/// Only the pids given are waited on. A bare `waitpid(-1)` also reaps children
+/// that are none of this pane's business — other panes' shells, and anything
+/// else spawns on behalf of the app — and it cannot tell when its own work is
+/// done, because those children keep it returning 0 until the deadline.
+fn settle_descendants(pids: &[libc::pid_t]) {
+    let deadline = Instant::now() + SESSION_DEADLINE;
+    let mut pending: Vec<libc::pid_t> = pids.to_vec();
+    while !pending.is_empty() && Instant::now() < deadline {
+        pending.retain(|&pid| {
+            match unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } {
+                // Reaped.
+                n if n == pid => false,
+                // Gone or not ours to reap; either way there is nothing to wait for.
+                -1 => false,
+                // Still running.
+                _ => true,
+            }
+        });
+        if !pending.is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -333,6 +376,80 @@ mod tests {
             }
         });
         assert!(gone, "descendant {descendant} survived shutdown");
+    }
+
+    /// Tearing a pane down must not touch a child it does not own, and must not
+    /// stall while other panes are still running. A blanket `waitpid(-1)` reaps
+    /// the stray below, and keeps returning 0 while the sibling pane's shell is
+    /// alive, so it burns the whole deadline every time.
+    ///
+    /// Re-exec'd like the PNG decoder tests: the reaper is global and shared by
+    /// every test in the binary, so timing a teardown next to other panes'
+    /// shutdowns measures the queue, not this pane.
+    #[test]
+    fn shutdown_leaves_other_panes_and_children_alone() {
+        const CHILD: &str = "HAUNT_REAPER_ISOLATION_CHILD";
+        if env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "pty::tests::shutdown_leaves_other_panes_and_children_alone",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let mut victim = spawn(
+            "/bin/sh",
+            &["-c".into(), "exec sleep 30".into()],
+            None,
+            24,
+            80,
+            0,
+            0,
+        )
+        .unwrap();
+        let keeper = spawn(
+            "/bin/sh",
+            &["-c".into(), "exec sleep 30".into()],
+            None,
+            24,
+            80,
+            0,
+            0,
+        )
+        .unwrap();
+        let keeper_pid = keeper.child.pid().expect("keeper pid");
+
+        // A child outside pty management, already exited and not yet waited on.
+        let mut stray = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let started = Instant::now();
+        victim.child.shutdown();
+        flush_shutdowns();
+        let elapsed = started.elapsed();
+
+        assert!(
+            Path::new(&format!("/proc/{keeper_pid}")).exists(),
+            "shutdown reaped another pane's child"
+        );
+        assert_eq!(
+            stray.wait().unwrap().code(),
+            Some(7),
+            "shutdown swallowed a child it did not own"
+        );
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "shutdown stalled for {elapsed:?} with a live sibling pane"
+        );
+        std::mem::forget(keeper);
     }
 
     #[test]
